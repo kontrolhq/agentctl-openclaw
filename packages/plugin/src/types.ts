@@ -1,4 +1,9 @@
 /**
+ * Risk level classification for tool calls
+ */
+export type RiskLevel = 'auto' | 'notify' | 'approve' | 'block';
+
+/**
  * Tool call information passed to the hook
  */
 export interface ToolCall {
@@ -25,7 +30,7 @@ export interface HookContext {
 /**
  * Default risk levels for common tools
  */
-export const DEFAULT_RISK_LEVELS: Record<string, import('agentctl-shared').RiskLevel> = {
+export const DEFAULT_RISK_LEVELS: Record<string, RiskLevel> = {
   // File operations - high risk
   Write: 'approve',
   Edit: 'approve',

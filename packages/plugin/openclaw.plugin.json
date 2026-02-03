@@ -1,0 +1,79 @@
+{
+  "id": "agentctl-openclaw",
+  "name": "AgentCtl",
+  "description": "Human-in-the-loop approval for tool calls",
+  "version": "0.1.0",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "backendUrl": {
+        "type": "string",
+        "description": "Yepyep backend URL"
+      },
+      "apiToken": {
+        "type": "string",
+        "description": "API token for authentication"
+      },
+      "timeout": {
+        "type": "number",
+        "description": "Approval timeout in milliseconds",
+        "default": 300000
+      },
+      "pollInterval": {
+        "type": "number",
+        "description": "Poll interval in milliseconds",
+        "default": 2000
+      },
+      "debug": {
+        "type": "boolean",
+        "description": "Enable debug logging",
+        "default": false
+      },
+      "headless": {
+        "type": "boolean",
+        "description": "Disable CLI fallback (block instead)",
+        "default": false
+      },
+      "riskOverrides": {
+        "type": "object",
+        "description": "Tool name to risk level overrides",
+        "additionalProperties": {
+          "type": "string",
+          "enum": ["auto", "notify", "approve", "block"]
+        }
+      }
+    }
+  },
+  "uiHints": {
+    "backendUrl": {
+      "label": "Backend URL",
+      "placeholder": "http://localhost:3000"
+    },
+    "apiToken": {
+      "label": "API Token",
+      "sensitive": true,
+      "placeholder": "sk_..."
+    },
+    "timeout": {
+      "label": "Timeout (ms)",
+      "advanced": true
+    },
+    "pollInterval": {
+      "label": "Poll Interval (ms)",
+      "advanced": true
+    },
+    "debug": {
+      "label": "Debug Mode",
+      "advanced": true
+    },
+    "headless": {
+      "label": "Headless Mode",
+      "advanced": true
+    },
+    "riskOverrides": {
+      "label": "Risk Overrides",
+      "advanced": true
+    }
+  }
+}

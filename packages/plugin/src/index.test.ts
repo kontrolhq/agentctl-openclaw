@@ -33,7 +33,7 @@ describe('Plugin internals', () => {
         on: vi.fn(),
       };
 
-      plugin.activate(mockApi);
+      plugin.register(mockApi);
 
       expect(mockApi.on).toHaveBeenCalledWith(
         'before_tool_call',
@@ -64,7 +64,7 @@ describe('Plugin internals', () => {
         }),
       };
 
-      plugin.activate(mockApi);
+      plugin.register(mockApi);
 
       const result = await capturedHandler!(
         { toolName: 'Read', params: { file_path: '/test.txt' } },
@@ -96,7 +96,7 @@ describe('Plugin internals', () => {
         }),
       };
 
-      plugin.activate(mockApi);
+      plugin.register(mockApi);
 
       const result = await capturedHandler!(
         { toolName: 'DangerousTool', params: {} },
@@ -128,7 +128,7 @@ describe('Plugin internals', () => {
         }),
       };
 
-      plugin.activate(mockApi);
+      plugin.register(mockApi);
 
       const result = await capturedHandler!(
         { toolName: 'Bash', params: { command: 'ls' } },
@@ -166,7 +166,7 @@ describe('Plugin internals', () => {
         }),
       };
 
-      plugin.activate(mockApi);
+      plugin.register(mockApi);
 
       const result = await capturedHandler!(
         { toolName: 'WebFetch', params: { url: 'https://example.com' } },
@@ -212,7 +212,7 @@ describe('Plugin internals', () => {
         }),
       };
 
-      plugin.activate(mockApi);
+      plugin.register(mockApi);
 
       const result = await capturedHandler!(
         { toolName: 'Bash', params: { command: 'ls' } },
@@ -262,7 +262,7 @@ describe('Plugin internals', () => {
         }),
       };
 
-      plugin.activate(mockApi);
+      plugin.register(mockApi);
 
       const result = await capturedHandler!(
         { toolName: 'Bash', params: { command: 'ls' } },
@@ -307,7 +307,7 @@ describe('Plugin internals', () => {
         }),
       };
 
-      plugin.activate(mockApi);
+      plugin.register(mockApi);
 
       const result = await capturedHandler!(
         { toolName: 'Bash', params: { command: 'rm -rf /' } },
@@ -355,7 +355,7 @@ describe('Plugin internals', () => {
         }),
       };
 
-      plugin.activate(mockApi);
+      plugin.register(mockApi);
 
       const result = await capturedHandler!(
         { toolName: 'Bash', params: { command: 'ls' } },
@@ -400,7 +400,7 @@ describe('Plugin internals', () => {
         }),
       };
 
-      plugin.activate(mockApi);
+      plugin.register(mockApi);
 
       const result = await capturedHandler!(
         { toolName: 'Bash', params: { command: 'ls' } },

@@ -1,5 +1,4 @@
-import type { RiskLevel } from 'agentctl-shared';
-import { DEFAULT_RISK_LEVELS, type ToolCall } from './types.js';
+import { DEFAULT_RISK_LEVELS, type ToolCall, type RiskLevel } from './types.js';
 
 /**
  * Classifies the risk level of a tool call

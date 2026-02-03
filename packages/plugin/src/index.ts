@@ -1,4 +1,4 @@
-import type { RiskLevel } from 'agentctl-shared';
+import type { RiskLevel } from './types.js';
 import { RiskClassifier } from './risk-classifier.js';
 import { createInterface } from 'readline';
 
@@ -236,7 +236,7 @@ function createBeforeToolCallHandler(config: PluginConfig, classifier: RiskClass
 }
 
 export default {
-  id: 'agentctl',
+  id: 'agentctl-openclaw',
   name: 'AgentCtl',
   description: 'Human-in-the-loop approval for tool calls',
   version: PLUGIN_VERSION,
@@ -269,8 +269,20 @@ export default {
     },
   },
 
-  activate(api: OpenClawPluginApi) {
-    const config = (api.pluginConfig || {}) as PluginConfig;
+  register(api: OpenClawPluginApi) {
+    const pluginConfig = (api.pluginConfig || {}) as PluginConfig;
+
+    // Support environment variables as fallback
+    const config: PluginConfig = {
+      backendUrl: pluginConfig.backendUrl || process.env.AGENTCTL_BACKEND_URL,
+      apiToken: pluginConfig.apiToken || process.env.AGENTCTL_API_TOKEN,
+      timeout: pluginConfig.timeout || Number(process.env.AGENTCTL_TIMEOUT) || 300000,
+      pollInterval: pluginConfig.pollInterval || Number(process.env.AGENTCTL_POLL_INTERVAL) || 2000,
+      riskOverrides: pluginConfig.riskOverrides || {},
+      debug: pluginConfig.debug || process.env.AGENTCTL_DEBUG === 'true',
+      headless: pluginConfig.headless || process.env.AGENTCTL_HEADLESS === 'true',
+    };
+
     const classifier = new RiskClassifier(config.riskOverrides || {});
 
     const log = config.debug
