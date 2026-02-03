@@ -1,226 +1,292 @@
-import type { PluginConfig, HookResult, ActionRequest, StatusResponse } from 'agentctl-shared';
-import { PluginConfigSchema } from 'agentctl-shared';
+import type { RiskLevel } from 'agentctl-shared';
 import { RiskClassifier } from './risk-classifier.js';
-import type { ToolCall, HookContext } from './types.js';
+import { createInterface } from 'readline';
 
 export { RiskClassifier } from './risk-classifier.js';
 export * from './types.js';
 
 const PLUGIN_VERSION = '0.1.0';
 
-/**
- * Generate a unique action ID
- */
+type PluginConfig = {
+  backendUrl?: string;
+  apiToken?: string;
+  timeout?: number;
+  pollInterval?: number;
+  riskOverrides?: Record<string, RiskLevel>;
+  debug?: boolean;
+  headless?: boolean;
+};
+
+type BeforeToolCallEvent = {
+  toolName: string;
+  params: Record<string, unknown>;
+};
+
+type ToolContext = {
+  agentId?: string;
+  sessionKey?: string;
+  toolName: string;
+};
+
+type BeforeToolCallResult = {
+  params?: Record<string, unknown>;
+  block?: boolean;
+  blockReason?: string;
+};
+
+type OpenClawPluginApi = {
+  id: string;
+  name: string;
+  pluginConfig?: Record<string, unknown>;
+  logger: {
+    debug?: (msg: string) => void;
+    info: (msg: string) => void;
+    warn: (msg: string) => void;
+    error: (msg: string) => void;
+  };
+  on: <K extends string>(
+    hookName: K,
+    handler: (event: unknown, ctx: unknown) => unknown,
+    opts?: { priority?: number }
+  ) => void;
+};
+
 function generateActionId(): string {
   return `action_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
 }
 
-/**
- * Sleep for a given number of milliseconds
- */
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/**
- * Create the plugin instance
- */
-export function createPlugin(config: PluginConfig) {
-  // Validate and apply defaults
-  const validatedConfig = PluginConfigSchema.parse(config);
+async function promptCli(toolName: string, params: Record<string, unknown>): Promise<boolean> {
+  const rl = createInterface({
+    input: process.stdin,
+    output: process.stdout,
+  });
+
+  const paramsStr = JSON.stringify(params, null, 2);
+
+  return new Promise((resolve) => {
+    console.log('\n┌─────────────────────────────────────────');
+    console.log('│ APPROVAL REQUIRED');
+    console.log('├─────────────────────────────────────────');
+    console.log(`│ Tool: ${toolName}`);
+    console.log('│ Params:');
+    paramsStr.split('\n').forEach(line => console.log(`│   ${line}`));
+    console.log('└─────────────────────────────────────────');
+
+    rl.question('Approve? [y/N]: ', (answer) => {
+      rl.close();
+      resolve(answer.toLowerCase() === 'y' || answer.toLowerCase() === 'yes');
+    });
+  });
+}
+
+async function sendWebhook(
+  backendUrl: string,
+  apiToken: string,
+  action: {
+    id: string;
+    toolName: string;
+    params: Record<string, unknown>;
+    riskLevel: RiskLevel;
+    timestamp: string;
+    agentId?: string;
+    sessionId?: string;
+  }
+): Promise<boolean> {
+  try {
+    const response = await fetch(`${backendUrl}/webhook/action`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiToken}`,
+      },
+      body: JSON.stringify({
+        action,
+        pluginVersion: PLUGIN_VERSION,
+      }),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+type PollResponse = {
+  pending: boolean;
+  decision?: {
+    status: string;
+    modifiedParams?: Record<string, unknown>;
+    reason?: string;
+  };
+};
+
+async function pollForApproval(
+  backendUrl: string,
+  apiToken: string,
+  actionId: string
+): Promise<PollResponse | null> {
+  try {
+    const response = await fetch(`${backendUrl}/actions/${actionId}/status`, {
+      headers: { Authorization: `Bearer ${apiToken}` },
+    });
+    if (!response.ok) return null;
+    return (await response.json()) as PollResponse;
+  } catch {
+    return null;
+  }
+}
+
+async function waitForApproval(
+  backendUrl: string,
+  apiToken: string,
+  actionId: string,
+  timeout: number,
+  pollInterval: number
+): Promise<BeforeToolCallResult> {
+  const startTime = Date.now();
+  let interval = pollInterval;
+  const maxInterval = 5000;
+
+  while (Date.now() - startTime < timeout) {
+    await sleep(interval);
+
+    const status = await pollForApproval(backendUrl, apiToken, actionId);
+
+    if (!status) {
+      interval = Math.min(interval * 1.5, maxInterval);
+      continue;
+    }
+
+    if (!status.pending && status.decision) {
+      if (status.decision.status === 'approved') {
+        return { block: false, params: status.decision.modifiedParams };
+      }
+      if (status.decision.status === 'rejected') {
+        return { block: true, blockReason: status.decision.reason || 'Rejected by user' };
+      }
+    }
+
+    interval = Math.min(interval * 1.2, maxInterval);
+  }
+
+  return { block: true, blockReason: 'Approval timeout' };
+}
+
+function createBeforeToolCallHandler(config: PluginConfig, classifier: RiskClassifier, log: (msg: string) => void) {
   const {
     backendUrl,
     apiToken,
-    defaultTimeout = 300000,
+    timeout = 300000,
     pollInterval = 2000,
-    riskOverrides = {},
-    debug = false,
-  } = validatedConfig;
+    headless = false,
+  } = config;
 
-  const classifier = new RiskClassifier(riskOverrides);
+  return async (event: BeforeToolCallEvent, ctx: ToolContext): Promise<BeforeToolCallResult | void> => {
+    const riskLevel = classifier.classify({ toolName: event.toolName, params: event.params });
+    log(`Tool: ${event.toolName}, Risk: ${riskLevel}`);
 
-  function log(...args: unknown[]) {
-    if (debug) {
-      console.log('[plugin]', ...args);
-    }
-  }
-
-  /**
-   * Send webhook to backend
-   */
-  async function sendWebhook(action: ActionRequest): Promise<boolean> {
-    try {
-      const response = await fetch(`${backendUrl}/webhook/action`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiToken}`,
-        },
-        body: JSON.stringify({
-          action,
-          pluginVersion: PLUGIN_VERSION,
-        }),
-      });
-
-      if (!response.ok) {
-        log('Webhook failed:', response.status, await response.text());
-        return false;
-      }
-
-      return true;
-    } catch (error) {
-      log('Webhook error:', error);
-      return false;
-    }
-  }
-
-  /**
-   * Poll backend for approval status
-   */
-  async function pollForApproval(actionId: string): Promise<StatusResponse | null> {
-    try {
-      const response = await fetch(`${backendUrl}/actions/${actionId}/status`, {
-        headers: {
-          Authorization: `Bearer ${apiToken}`,
-        },
-      });
-
-      if (!response.ok) {
-        log('Poll failed:', response.status);
-        return null;
-      }
-
-      return (await response.json()) as StatusResponse;
-    } catch (error) {
-      log('Poll error:', error);
-      return null;
-    }
-  }
-
-  /**
-   * Wait for approval with polling and timeout
-   */
-  async function waitForApproval(actionId: string): Promise<HookResult> {
-    const startTime = Date.now();
-    let currentInterval = pollInterval;
-    const maxInterval = 5000; // Cap at 5 seconds
-
-    while (Date.now() - startTime < defaultTimeout) {
-      await sleep(currentInterval);
-
-      const status = await pollForApproval(actionId);
-
-      if (!status) {
-        // Network error, continue polling
-        currentInterval = Math.min(currentInterval * 1.5, maxInterval);
-        continue;
-      }
-
-      if (!status.pending && status.decision) {
-        const { decision } = status;
-
-        if (decision.status === 'approved') {
-          return {
-            block: false,
-            modifiedParams: decision.modifiedParams,
-          };
-        }
-
-        if (decision.status === 'rejected') {
-          return {
-            block: true,
-            blockReason: decision.reason || 'Action rejected by user',
-          };
-        }
-      }
-
-      // Exponential backoff with cap
-      currentInterval = Math.min(currentInterval * 1.2, maxInterval);
-    }
-
-    // Timeout reached
-    return {
-      block: true,
-      blockReason: 'Approval timeout - no response received',
-    };
-  }
-
-  /**
-   * Handle a tool call before execution
-   */
-  async function beforeToolCall(
-    toolCall: ToolCall,
-    context?: HookContext
-  ): Promise<HookResult> {
-    const riskLevel = classifier.classify(toolCall);
-    log(`Tool: ${toolCall.toolName}, Risk: ${riskLevel}`);
-
-    // Auto-approve low-risk actions
     if (riskLevel === 'auto') {
-      return { block: false };
+      return;
     }
 
-    // Always block high-risk actions
     if (riskLevel === 'block') {
-      return {
-        block: true,
-        blockReason: 'This action is blocked by policy',
-      };
+      return { block: true, blockReason: 'Blocked by policy' };
     }
 
-    // Create action request
-    const action: ActionRequest = {
+    const hasBackend = backendUrl && apiToken;
+
+    if (!hasBackend) {
+      if (headless) {
+        return { block: true, blockReason: 'No backend configured and running in headless mode' };
+      }
+      const approved = await promptCli(event.toolName, event.params);
+      return approved ? undefined : { block: true, blockReason: 'Rejected in CLI' };
+    }
+
+    const action = {
       id: generateActionId(),
-      toolName: toolCall.toolName,
-      params: toolCall.params,
+      toolName: event.toolName,
+      params: event.params,
       riskLevel,
       timestamp: new Date().toISOString(),
-      agentId: context?.agentId,
-      sessionId: context?.sessionId,
+      agentId: ctx.agentId,
+      sessionId: ctx.sessionKey,
     };
 
-    // Send webhook
-    const webhookSent = await sendWebhook(action);
+    const sent = await sendWebhook(backendUrl, apiToken, action);
 
-    if (!webhookSent) {
-      // If webhook fails, fail safe by blocking
-      return {
-        block: true,
-        blockReason: 'Failed to send approval request to backend',
-      };
+    if (!sent) {
+      if (headless) {
+        return { block: true, blockReason: 'Failed to reach backend' };
+      }
+      log('Backend unreachable, falling back to CLI');
+      const approved = await promptCli(event.toolName, event.params);
+      return approved ? undefined : { block: true, blockReason: 'Rejected in CLI' };
     }
 
-    // For notify level, don't block
     if (riskLevel === 'notify') {
-      return { block: false };
+      return;
     }
 
-    // For approve level, wait for decision
-    return waitForApproval(action.id);
-  }
-
-  return {
-    name: 'approval-plugin',
-    version: PLUGIN_VERSION,
-
-    /**
-     * Register hook with OpenClaw
-     */
-    hooks: {
-      before_tool_call: beforeToolCall,
-    },
-
-    /**
-     * Get the risk classifier for custom configuration
-     */
-    getClassifier: () => classifier,
-
-    /**
-     * Manually trigger approval flow (for testing)
-     */
-    requestApproval: beforeToolCall,
+    return waitForApproval(backendUrl, apiToken, action.id, timeout, pollInterval);
   };
 }
 
-// Default export for convenience
-export default createPlugin;
+export default {
+  id: 'agentctl',
+  name: 'AgentCtl',
+  description: 'Human-in-the-loop approval for tool calls',
+  version: PLUGIN_VERSION,
+
+  configSchema: {
+    jsonSchema: {
+      type: 'object',
+      properties: {
+        backendUrl: { type: 'string', description: 'Yepyep backend URL' },
+        apiToken: { type: 'string', description: 'API token for authentication' },
+        timeout: { type: 'number', description: 'Approval timeout in ms', default: 300000 },
+        pollInterval: { type: 'number', description: 'Poll interval in ms', default: 2000 },
+        debug: { type: 'boolean', description: 'Enable debug logging', default: false },
+        headless: { type: 'boolean', description: 'Disable CLI fallback', default: false },
+        riskOverrides: {
+          type: 'object',
+          description: 'Tool name to risk level overrides',
+          additionalProperties: { enum: ['auto', 'notify', 'approve', 'block'] },
+        },
+      },
+    },
+    uiHints: {
+      backendUrl: { label: 'Backend URL', placeholder: 'https://api.yepyep.app' },
+      apiToken: { label: 'API Token', sensitive: true },
+      timeout: { label: 'Timeout (ms)', advanced: true },
+      pollInterval: { label: 'Poll Interval (ms)', advanced: true },
+      debug: { label: 'Debug Mode', advanced: true },
+      headless: { label: 'Headless Mode', advanced: true },
+      riskOverrides: { label: 'Risk Overrides', advanced: true },
+    },
+  },
+
+  activate(api: OpenClawPluginApi) {
+    const config = (api.pluginConfig || {}) as PluginConfig;
+    const classifier = new RiskClassifier(config.riskOverrides || {});
+
+    const log = config.debug
+      ? (msg: string) => api.logger.info(`[agentctl] ${msg}`)
+      : () => {};
+
+    log('Plugin activated');
+
+    if (config.backendUrl) {
+      log(`Backend: ${config.backendUrl}`);
+    } else {
+      log('No backend configured, using CLI fallback');
+    }
+
+    const handler = createBeforeToolCallHandler(config, classifier, log);
+
+    api.on('before_tool_call', handler as (event: unknown, ctx: unknown) => unknown, { priority: 100 });
+  },
+};
